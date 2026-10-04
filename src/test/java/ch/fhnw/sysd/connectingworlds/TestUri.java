@@ -1,13 +1,8 @@
 package ch.fhnw.sysd.connectingworlds;
 
-import ch.fhnw.sysd.connectingworlds.ConnectingBots;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
-
-import static io.restassured.RestAssured.given;
-import static org.hamcrest.CoreMatchers.is;
-
 
 class TestUri {
 
@@ -27,7 +22,7 @@ class TestUri {
                 uriString = uriString.replaceAll(Character.toString(toReplace),"");
             }
             System.out.println(uriString);
-            final URI uri =  URI.create(uriString);
+            URI.create(uriString);
         }
 
     }

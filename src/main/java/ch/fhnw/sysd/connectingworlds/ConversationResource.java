@@ -11,9 +11,6 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.core.MediaType;
 import org.jboss.logging.Logger;
 
-import java.util.stream.Collectors;
-
-
 @Path("/")
 @ApplicationScoped
 public class ConversationResource {
