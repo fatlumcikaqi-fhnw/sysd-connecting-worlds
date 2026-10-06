@@ -3,7 +3,7 @@
 This application connects differenc chatbots to each other.
 At the moment, the chatbots are defined as static properties and triggered round robin-alike.
 
-### Configuration of this project
+## Configuration of this project
 
 The app including accessible chatbots are registered in the `application.yml`.
 This file must be present at start e.g. via decribing it as configmap
@@ -56,15 +56,12 @@ spec:
 
 This project uses Quarkus, the Supersonic Subatomic Java Framework.
 
-If you want to learn more about Quarkus, please visit its website: https://quarkus.io/ .
+If you want to learn more about Quarkus, please visit its website: <https://quarkus.io/> .
 
 The underlaying tutorial is:
 
-* https://quarkus.io/guides/getting-started
-* https://quarkus.io/guides/building-native-image
-* https://quarkus.io/guides/deploying-to-kubernetes
-
-
-
+* <https://quarkus.io/guides/getting-started>
+* <https://quarkus.io/guides/building-native-image>
+* <https://quarkus.io/guides/deploying-to-kubernetes>
 
 For more information please refer to the quarkus-hello world in the templates folder
