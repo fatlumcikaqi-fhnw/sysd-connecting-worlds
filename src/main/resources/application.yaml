@@ -10,5 +10,5 @@ app:
   chatbots:
     - name: eliza
       url: http://localhost:9090/message/
-    - name: roberta
-      url: http://roberta/send?message=
+    - name: rusty
+      url: http://localhost:4200/chat?message=
