@@ -2,7 +2,9 @@ package ch.fhnw.sysd.connectingworlds;
 
 import io.micrometer.core.annotation.Timed;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.scheduler.Scheduled;
+import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
 import org.jboss.logging.Logger;
@@ -13,8 +15,11 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Collectors;
 
 @Singleton
@@ -35,6 +40,10 @@ public class ConnectingBots {
 
     private final HttpClient httpClient;
 
+    // held while a chat round (incl. open bot request) is running
+    private final ReentrantLock chatLock = new ReentrantLock();
+    private volatile boolean shuttingDown = false;
+
     @Inject
     MeterRegistry registry;
 
@@ -47,6 +56,29 @@ public class ConnectingBots {
     @Scheduled(every = "30s")
     @Timed
     void chat() {
+        if (shuttingDown) {
+            return; // raus aus der methode, keine frage wird gestellt
+        }
+        chatLock.lock(); // frägt gerade einen bot, Schild ist hoch
+        try {
+            doChat(); // frage stellen
+        } finally {
+            chatLock.unlock(); // frage gestellt
+        }
+    }
+
+    // fired on SIGTERM: stop new rounds, wait for the open answer of eliza/roberta
+    void onStop(@Observes ShutdownEvent ev) throws InterruptedException { // hört das SIGTERM 
+        shuttingDown = true; // setzt auf true
+        LOG.info("Shutting down, waiting for open answers...");
+        if (chatLock.tryLock(20, TimeUnit.SECONDS)) { // will das Schild nehmen, sofern frei
+            LOG.info("No open answers left. Connecting worlds says goodbye!");
+        } else {
+            LOG.warn("Open answer did not finish in time, shutting down anyway");
+        }
+    }
+
+    void doChat() {
         if (balancer == null) {
             balancer = Balancer.getBalancer(configuration.chatbots());
             String lognames = balancer.getRegisteredChatbots().stream()
@@ -92,6 +124,7 @@ public class ConnectingBots {
             final HttpRequest request = HttpRequest.newBuilder()
                     .GET()
                     .uri(uri)
+                    .timeout(Duration.ofSeconds(10))
                     .build();
             return this.httpClient.send(request,HttpResponse.BodyHandlers.ofString()).body();
         } catch (IOException | InterruptedException e) {
