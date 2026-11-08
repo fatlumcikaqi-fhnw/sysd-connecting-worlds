@@ -47,6 +47,9 @@ public class ConnectingBots {
     @Inject
     MeterRegistry registry;
 
+    @Inject
+    ChatLog chatLog;
+
     public ConnectingBots() {
         httpClient = HttpClient.newBuilder()
                 .build();
@@ -100,6 +103,8 @@ public class ConnectingBots {
             ChatMessage messageToAdd = new ChatMessage(lastChatbot.name(), nextChatbot.name(), newMessage);
             LOG.info("Message: " + messageToAdd.toString());
             messages.add(messageToAdd);
+            // newMessage is the answer of nextChatbot to lastChatbot
+            chatLog.append(nextChatbot.name(), lastChatbot.name(), newMessage);
             LOG.info(nextChatbot.name()+" => "+ lastChatbot.name()+":"+ newMessage);
             registry.counter("coordinated.message", "from", nextChatbot.name(), "to",lastChatbot.name(),"message", newMessage)
                     .increment();
