@@ -2,7 +2,6 @@ package ch.fhnw.sysd.connectingworlds;
 
 import jakarta.inject.Singleton;
 import jakarta.json.Json;
-import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
@@ -20,8 +19,8 @@ public class ChatLog {
 
     private static final Logger LOG = Logger.getLogger(ChatLog.class);
 
-    @ConfigProperty(name = "chatlog.file", defaultValue = "/work/data/chatlog.jsonl")
-    String file;
+    // /work/data is the mountPath of the PVC in the statefulset
+    private static final String FILE = "/work/data/chatlog.jsonl";
 
     void append(String from, String to, String message) {
         String line = Json.createObjectBuilder()
@@ -33,7 +32,7 @@ public class ChatLog {
                 + "\n";
         try {
             // open, append, close on every message: blobfuse uploads the blob when the file is closed
-            Files.writeString(Path.of(file), line, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            Files.writeString(Path.of(FILE), line, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException e) {
             // a storage problem must not stop the chat
             LOG.error("Could not write chat log: " + e.getMessage());
