@@ -1,41 +1,75 @@
 package ch.fhnw.sysd.connectingworlds;
 
+import io.vertx.core.json.JsonObject;
+import jakarta.annotation.PostConstruct;
 import jakarta.inject.Singleton;
-import jakarta.json.Json;
-import org.jboss.logging.Logger;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.util.List;
 
 /**
  * Persists the transcript as an append-only JSON lines file on the blob volume.
  * Single writer (CW runs as one instance), so the order of the chat is kept without any locking.
+ * The number of lines is the id of the last answer, so it survives a restart and is used to skip duplicates.
  */
 @Singleton
 public class ChatLog {
 
-    private static final Logger LOG = Logger.getLogger(ChatLog.class);
-
     // /work/data is the mountPath of the PVC in the statefulset
-    private static final String FILE = "/work/data/chatlog.jsonl";
+    private static final Path FILE = Path.of("/work/data/chatlog.jsonl");
 
-    void append(String from, String to, String message) {
-        String line = Json.createObjectBuilder()
-                .add("time", Instant.now().toString())
-                .add("from", from)
-                .add("to", to)
-                .add("message", message)
-                .build()
-                + "\n";
+    private long lastId;
+    private String lastFrom = "";
+    private String lastMessage = "Let's start...What is the meaning of anything?";
+
+    // read the file once at startup, afterwards everything is counted in memory
+    @PostConstruct
+    void load() {
         try {
-            // open, append, close on every message: blobfuse uploads the blob when the file is closed
-            Files.writeString(Path.of(FILE), line, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            if (Files.exists(FILE)) {
+                List<String> lines = Files.readAllLines(FILE);
+                lastId = lines.size();
+                if (lastId > 0) {
+                    JsonObject last = new JsonObject(lines.get(lines.size() - 1));
+                    lastFrom = last.getString("from");
+                    lastMessage = last.getString("message");
+                }
+            }
         } catch (IOException e) {
-            // a storage problem must not stop the chat
-            LOG.error("Could not write chat log: " + e.getMessage());
+            throw new UncheckedIOException("Could not read chat log", e);
         }
+    }
+
+    long lastId() {
+        return lastId;
+    }
+
+    String lastFrom() {
+        return lastFrom;
+    }
+
+    String lastMessage() {
+        return lastMessage;
+    }
+
+    // no catch: a failed write must reach the caller, otherwise the answer would be acked and lost
+    void append(long id, String from, String to, String message) throws IOException {
+        String line = new JsonObject()
+                .put("id", id)
+                .put("time", Instant.now().toString())
+                .put("from", from)
+                .put("to", to)
+                .put("message", message)
+                .encode() + "\n";
+        // open, append, close on every message: blobfuse uploads the blob when the file is closed
+        Files.writeString(FILE, line, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        lastId = id;
+        lastFrom = from;
+        lastMessage = message;
     }
 }
