@@ -8,7 +8,24 @@ quarkus:
 
 app:
   chatbots:
-    - name: eliza
-      url: http://localhost:9090/message/
-    - name: rusty
-      url: http://localhost:4200/chat?message=
+    - eliza
+    - roberta
+
+# broker connection from env vars RABBITMQ_HOST, RABBITMQ_PORT, RABBITMQ_USERNAME, RABBITMQ_PASSWORD
+# exchange '""' = default exchange: a message goes directly to the queue named by its routing key
+mp:
+  messaging:
+    outgoing:
+      asks:
+        connector: smallrye-rabbitmq
+        exchange:
+          name: '""'
+        publish-confirms: true
+    incoming:
+      answers:
+        connector: smallrye-rabbitmq
+        queue:
+          name: cw
+        exchange:
+          name: '""'
+        failure-strategy: requeue

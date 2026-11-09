@@ -7,6 +7,7 @@ import java.util.List;
 @ConfigMapping(prefix = "app")
 public interface IWorld {
 
-    List<IChatbot> chatbots();
+    // names of the bots = names of their queues
+    List<String> chatbots();
 
 }
