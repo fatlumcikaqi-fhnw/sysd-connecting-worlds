@@ -5,6 +5,17 @@ quarkus:
     level: INFO
   application:
     name: connecting-worlds
+  redis:
+    # the client asks the sentinels which pod is the master and follows it after a failover
+    hosts: redis://redis-sentinel:26379
+    client-type: sentinel
+    master-name: mymaster
+    auto-failover: true
+    # fail fast, then /search answers from the chat log
+    timeout: 2s
+    # Redis down must not make CW unready, /search falls back to the chat log
+    health:
+      enabled: false
 
 app:
   chatbots:

@@ -1,5 +1,6 @@
 package ch.fhnw.sysd.connectingworlds;
 
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import jakarta.annotation.PostConstruct;
 import jakarta.inject.Singleton;
@@ -58,7 +59,8 @@ public class ChatLog {
     }
 
     // no catch: a failed write must reach the caller, otherwise the answer would be acked and lost
-    void append(long id, String from, String to, String message) throws IOException {
+    // synchronized: search() never reads a half written line
+    synchronized void append(long id, String from, String to, String message) throws IOException {
         String line = new JsonObject()
                 .put("id", id)
                 .put("time", Instant.now().toString())
@@ -71,5 +73,25 @@ public class ChatLog {
         lastId = id;
         lastFrom = from;
         lastMessage = message;
+    }
+
+    // the newest lines whose message contains the keyword: read the whole file, walk it from the end
+    synchronized JsonArray search(String keyword, int limit) {
+        JsonArray found = new JsonArray();
+        try {
+            if (!Files.exists(FILE)) {
+                return found;
+            }
+            List<String> lines = Files.readAllLines(FILE);
+            for (int i = lines.size() - 1; i >= 0 && found.size() < limit; i--) {
+                JsonObject line = new JsonObject(lines.get(i));
+                if (line.getString("message", "").toLowerCase().contains(keyword)) {
+                    found.add(line);
+                }
+            }
+            return found;
+        } catch (IOException e) {
+            throw new UncheckedIOException("Could not read chat log", e);
+        }
     }
 }
