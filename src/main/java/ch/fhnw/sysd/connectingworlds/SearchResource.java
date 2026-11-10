@@ -81,7 +81,7 @@ public class SearchResource {
         String p = prefix.trim().toLowerCase();
         try {
             // lexicographic range from p to p + highest character = all words starting with p
-            return new JsonArray(words.zrangebylex(WORDS, new Range<>(p, p + "￿"), new ZRangeArgs().limit(0, LIMIT))).encode();
+            return new JsonArray(words.zrangebylex(WORDS, new Range<>(p, p + Character.MAX_VALUE), new ZRangeArgs().limit(0, LIMIT))).encode();
         } catch (Exception e) {
             LOG.warn("Redis not reachable, no suggestions: " + e.getMessage());
             return "[]";
