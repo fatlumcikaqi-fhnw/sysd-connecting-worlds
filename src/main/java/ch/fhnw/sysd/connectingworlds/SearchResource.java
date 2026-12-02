@@ -4,15 +4,22 @@ import io.quarkus.redis.datasource.RedisDataSource;
 import io.quarkus.redis.datasource.sortedset.Range;
 import io.quarkus.redis.datasource.sortedset.SortedSetCommands;
 import io.quarkus.redis.datasource.sortedset.ZRangeArgs;
+import io.quarkus.redis.datasource.value.SetArgs;
 import io.quarkus.redis.datasource.value.ValueCommands;
+import io.smallrye.faulttolerance.api.RateLimit;
+import io.smallrye.faulttolerance.api.RateLimitException;
 import io.vertx.core.json.JsonArray;
+import org.eclipse.microprofile.faulttolerance.CircuitBreaker;
+import org.eclipse.microprofile.faulttolerance.Fallback;
 import jakarta.ws.rs.DefaultValue;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import org.jboss.resteasy.reactive.server.ServerExceptionMapper;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -20,18 +27,16 @@ import java.util.Map;
 /**
  * Keyword search over the chat log with Redis as cache (cache-aside / lazy loading).
  * Hit: answer from Redis. Miss: search the chat log on the blob and keep the result in Redis for 30s.
- * Redis down: answer from the chat log, so the search keeps working, only slower.
  */
 @Path("/")
 public class SearchResource {
 
     private static final Logger LOG = Logger.getLogger(SearchResource.class);
 
-    // 5 to 10 recent messages per keyword (assignment)
+    // 5 to 10 recent messages per keyword
     private static final int LIMIT = 10;
-    // one chat round: a cached result is at most 30s behind the chat log
     private static final int TTL_SECONDS = 30;
-    // bonus: sorted set with all words of the cached messages, score 0 -> sorted alphabetically
+    // sorted set with all words of the cached messages, score 0 -> sorted alphabetically
     private static final String WORDS = "typeahead";
 
     private final ChatLog chatLog;
@@ -47,40 +52,33 @@ public class SearchResource {
     @GET
     @Path("search")
     @Produces(MediaType.APPLICATION_JSON)
+    @RateLimit(10)
+    @CircuitBreaker(requestVolumeThreshold = 4, skipOn = RateLimitException.class)
+    @Fallback(fallbackMethod = "searchChatlog", skipOn = RateLimitException.class)
     public String search(@QueryParam("q") @DefaultValue("") String q) {
         String keyword = q.trim().toLowerCase();
         String key = "search:" + keyword;
-        String cached;
-        try {
-            cached = cache.get(key);
-        } catch (Exception e) {
-            LOG.warn("Redis not reachable, searching the chat log: " + e.getMessage());
-            return chatLog.search(keyword, LIMIT).encode();
-        }
+        String cached = cache.get(key);
         if (cached != null) {
             return cached; // hit
         }
         JsonArray found = chatLog.search(keyword, LIMIT); // miss
-        try {
-            cache.setex(key, TTL_SECONDS, found.encode());
-            Map<String, Double> newWords = wordsOf(found);
-            if (!newWords.isEmpty()) {
-                words.zadd(WORDS, newWords);
-            }
-        } catch (Exception e) {
-            LOG.warn("Could not write to Redis: " + e.getMessage());
+        cache.set(key, found.encode(), new SetArgs().ex(TTL_SECONDS));
+        Map<String, Double> newWords = wordsOf(found);
+        if (!newWords.isEmpty()) {
+            words.zadd(WORDS, newWords);
         }
         return found.encode();
     }
 
-    // bonus: the first 10 words that start with the prefix
+    // first 10 words that start with the prefix
     @GET
     @Path("typeahead")
     @Produces(MediaType.APPLICATION_JSON)
     public String typeahead(@QueryParam("prefix") @DefaultValue("") String prefix) {
         String p = prefix.trim().toLowerCase();
         try {
-            // lexicographic range from p to p + highest character = all words starting with p
+            // lexicographic range
             return new JsonArray(words.zrangebylex(WORDS, new Range<>(p, p + Character.MAX_VALUE), new ZRangeArgs().limit(0, LIMIT))).encode();
         } catch (Exception e) {
             LOG.warn("Redis not reachable, no suggestions: " + e.getMessage());
@@ -99,5 +97,17 @@ public class SearchResource {
             }
         }
         return result;
+    }
+
+    // rate limit exceeded -> 429 Too Many Requests instead of 500
+    @ServerExceptionMapper
+    public Response rateLimited(RateLimitException e) {
+        return Response.status(Response.Status.TOO_MANY_REQUESTS).build();
+    }
+
+    // fallback: Redis failed or circuit open
+    public String searchChatlog(String q) {
+        LOG.warn("Redis not available, searching the chat log");
+        return chatLog.search(q.trim().toLowerCase(), LIMIT).encode();
     }
 }
