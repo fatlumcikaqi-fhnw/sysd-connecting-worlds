@@ -5,10 +5,38 @@ quarkus:
     level: INFO
   application:
     name: connecting-worlds
+  redis:
+    # the client asks the sentinels which pod is the master and follows it after a failover
+    hosts: redis://redis-sentinel:26379
+    client-type: sentinel
+    master-name: mymaster
+    auto-failover: true
+    # fail fast, then /search answers from the chat log
+    timeout: 2s
+    # Redis down must not make CW unready, /search falls back to the chat log
+    health:
+      enabled: false
 
 app:
   chatbots:
-    - name: eliza
-      url: http://localhost:9090/message/
-    - name: rusty
-      url: http://localhost:4200/chat?message=
+    - eliza
+    - roberta
+
+# broker connection from env vars RABBITMQ_HOST, RABBITMQ_PORT, RABBITMQ_USERNAME, RABBITMQ_PASSWORD
+# exchange '""' = default exchange: a message goes directly to the queue named by its routing key
+mp:
+  messaging:
+    outgoing:
+      asks:
+        connector: smallrye-rabbitmq
+        exchange:
+          name: '""'
+        publish-confirms: true
+    incoming:
+      answers:
+        connector: smallrye-rabbitmq
+        queue:
+          name: cw
+        exchange:
+          name: '""'
+        failure-strategy: requeue

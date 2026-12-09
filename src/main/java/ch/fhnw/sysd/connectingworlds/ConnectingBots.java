@@ -1,135 +1,105 @@
 package ch.fhnw.sysd.connectingworlds;
 
-import io.micrometer.core.annotation.Timed;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.scheduler.Scheduled;
-import jakarta.enterprise.event.Observes;
+import io.smallrye.common.annotation.Blocking;
+import io.smallrye.reactive.messaging.MutinyEmitter;
+import io.smallrye.reactive.messaging.rabbitmq.OutgoingRabbitMQMetadata;
+import io.vertx.core.json.JsonObject;
 import jakarta.inject.Inject;
 import jakarta.inject.Singleton;
+import org.eclipse.microprofile.reactive.messaging.Channel;
+import org.eclipse.microprofile.reactive.messaging.Incoming;
+import org.eclipse.microprofile.reactive.messaging.Message;
+import org.eclipse.microprofile.reactive.messaging.Metadata;
 import org.jboss.logging.Logger;
 
-
 import java.io.IOException;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.ReentrantLock;
-import java.util.stream.Collectors;
 
+/**
+ * Asks the bots over RabbitMQ (queue per bot) and receives their answers from the queue "cw".
+ * Only one question is in flight: the next one is sent after the answer is in the chat log.
+ */
 @Singleton
 public class ConnectingBots {
 
     private static final Logger LOG = Logger.getLogger(ConnectingBots.class);
-
-    public static String POSITIVEURLCHARS = "[A-Za-z0-9-._~:\\/?#\\[\\]@!$&'()*+,;=%]+";
 
     List<ChatMessage> messages = new ArrayList<>();
 
     @Inject
     IWorld configuration;
 
-    Balancer balancer;
-
-    String lastMessage;
-
-    private final HttpClient httpClient;
-
-    // held while a chat round (incl. open bot request) is running
-    private final ReentrantLock chatLock = new ReentrantLock();
-    private volatile boolean shuttingDown = false;
+    @Inject
+    ChatLog chatLog;
 
     @Inject
     MeterRegistry registry;
 
-    public ConnectingBots() {
-        httpClient = HttpClient.newBuilder()
+    @Inject
+    @Channel("asks")
+    MutinyEmitter<JsonObject> asks;
+
+    private static final Duration ASK_AGAIN_AFTER = Duration.ofMinutes(2);
+
+    // time of the open question, null if no question is open
+    private Instant askedAt;
+
+    // synchronized: an answer is never handled while a question is still being sent
+    @Scheduled(every = "30s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    synchronized void ask() {
+        // wait for the answer, but ask again (same id) if it takes too long, e.g. the queue did not exist yet
+        if (askedAt != null && askedAt.plus(ASK_AGAIN_AFTER).isAfter(Instant.now())) {
+            return;
+        }
+        String bot = nextBot();
+        JsonObject question = new JsonObject()
+                .put("id", chatLog.lastId() + 1)
+                .put("message", chatLog.lastMessage());
+        // default exchange: the routing key is the name of the queue (= name of the bot)
+        OutgoingRabbitMQMetadata metadata = new OutgoingRabbitMQMetadata.Builder()
+                .withRoutingKey(bot)
+                .withDeliveryMode(2) // persistent: survives a broker restart
                 .build();
-        lastMessage = "Let's start...What is the meaning of anything?";
+        // blocks until the broker has confirmed the message
+        asks.sendMessageAndAwait(Message.of(question, Metadata.of(metadata)));
+        askedAt = Instant.now();
+        LOG.info("Asked " + bot + ": " + question.encode());
     }
 
-    @Scheduled(every = "30s")
-    @Timed
-    void chat() {
-        if (shuttingDown) {
-            return; // raus aus der methode, keine frage wird gestellt
+    // acked when the method returns, requeued when it throws (e.g. blob not writable)
+    @Incoming("answers")
+    @Blocking
+    synchronized void onAnswer(JsonObject answer) throws Exception {
+        long id = answer.getLong("id");
+        if (id <= chatLog.lastId()) {
+            LOG.info("Duplicate answer " + id + " skipped");
+            return;
         }
-        chatLock.lock(); // frägt gerade einen bot, Schild ist hoch
+        String from = answer.getString("from");
+        String to = chatLog.lastFrom();
+        String message = answer.getString("message");
         try {
-            doChat(); // frage stellen
-        } finally {
-            chatLock.unlock(); // frage gestellt
+            chatLog.append(id, from, to, message);
+        } catch (IOException e) {
+            // wait before the answer goes back to the queue, otherwise it comes back immediately in a loop
+            LOG.error("Could not write chat log, retry in 5s: " + e.getMessage());
+            Thread.sleep(5000);
+            throw e;
         }
+        messages.add(new ChatMessage(from, to, message));
+        registry.counter("coordinated.message", "from", from, "to", to, "message", message).increment();
+        LOG.info(from + " => " + to + ": " + message);
+        askedAt = null;
     }
 
-    // fired on SIGTERM: stop new rounds, wait for the open answer of eliza/roberta
-    void onStop(@Observes ShutdownEvent ev) throws InterruptedException { // hört das SIGTERM 
-        shuttingDown = true; // setzt auf true
-        LOG.info("Shutting down, waiting for open answers...");
-        if (chatLock.tryLock(20, TimeUnit.SECONDS)) { // will das Schild nehmen, sofern frei
-            LOG.info("No open answers left. Connecting worlds says goodbye!");
-        } else {
-            LOG.warn("Open answer did not finish in time, shutting down anyway");
-        }
-    }
-
-    void doChat() {
-        if (balancer == null) {
-            balancer = Balancer.getBalancer(configuration.chatbots());
-            String lognames = balancer.getRegisteredChatbots().stream()
-                    .map(IChatbot::name)
-                    .collect(Collectors.joining(";", "{", "}"));
-            String logurls = balancer.getRegisteredChatbots().stream()
-                    .map(IChatbot::url)
-                    .collect(Collectors.joining(";", "{", "}"));
-            LOG.info("Chatbotnames registered: "+lognames);
-            LOG.info("Chatboturls registered: "+logurls);
-        }
-        final IChatbot lastChatbot = balancer.getCurrentChatbot();
-        final IChatbot nextChatbot = balancer.getNextChatbot();
-        if (nextChatbot instanceof IChatbot.NoChatbot) {
-            LOG.info("No chatbot registered, doing nothing");
-        } else {
-            lastMessage = lastMessage.replace(" ", "%20");
-            String newMessage = getMessage(nextChatbot, lastMessage);
-            ChatMessage messageToAdd = new ChatMessage(lastChatbot.name(), nextChatbot.name(), newMessage);
-            LOG.info("Message: " + messageToAdd.toString());
-            messages.add(messageToAdd);
-            LOG.info(nextChatbot.name()+" => "+ lastChatbot.name()+":"+ newMessage);
-            registry.counter("coordinated.message", "from", nextChatbot.name(), "to",lastChatbot.name(),"message", newMessage)
-                    .increment();
-            lastMessage=newMessage;
-        }
-    }
-
-
-    String getMessage(IChatbot chatbot, String message) {
-        try {
-            String uriString = String.format("%s%s", chatbot.url(), message);
-            LOG.debug("Constructing "+uriString+" out of "+chatbot.url()+" and "+message);
-            if (!uriString.matches(POSITIVEURLCHARS)) {
-                String invalidChars = uriString.replaceAll(POSITIVEURLCHARS, "");
-                LOG.debug("InvalidChars found "+invalidChars);
-                for (char toReplace : invalidChars.toCharArray()){
-                    uriString = uriString.replace(Character.toString(toReplace),"");
-                }
-                LOG.debug("URI new set to "+uriString);
-            }
-            final URI uri =  URI.create(uriString);
-            final HttpRequest request = HttpRequest.newBuilder()
-                    .GET()
-                    .uri(uri)
-                    .timeout(Duration.ofSeconds(10))
-                    .build();
-            return this.httpClient.send(request,HttpResponse.BodyHandlers.ofString()).body();
-        } catch (IOException | InterruptedException e) {
-            LOG.error("HTTPConnection not working" + e.getMessage());
-            return "";
-        }
+    // round robin: the bot after the one that spoke last
+    String nextBot() {
+        List<String> bots = configuration.chatbots();
+        return bots.get((bots.indexOf(chatLog.lastFrom()) + 1) % bots.size());
     }
 }
